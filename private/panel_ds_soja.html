@@ -765,10 +765,10 @@ table.mini-table > tbody > tr > td:nth-child(1) { white-space: normal; word-brea
     </div>
 
     <div class="panel">
-      <div class="panel-head"><div><h2>Pendiente de despacho por cliente</h2><div class="caption" id="captionPendientesCliente">Suma de Kg en líneas que todavía no están en estado "Despachado"</div></div></div>
+      <div class="panel-head"><div><h2>Pendiente de despacho por cliente</h2><div class="caption" id="captionPendientesCliente">Kg que faltan retirar, descontando lo ya despachado en los pedidos parciales</div></div></div>
       <div class="table-scroll max-h">
         <table class="data-table wide-left tabla-pendientes">
-          <thead><tr><th>Cliente</th><th>Variedades pendientes</th><th>Líneas pendientes</th><th data-sum data-sum-suffix=" kg">Kg pendiente</th><th data-sum data-sum-suffix=" kg">Kg total</th><th>% pendiente</th></tr></thead>
+          <thead><tr><th>Cliente</th><th>Variedades pendientes</th><th>Líneas pendientes</th><th data-sum data-sum-suffix=" kg">Kg despachado</th><th data-sum data-sum-suffix=" kg">Kg pendiente</th><th data-sum data-sum-suffix=" kg">Kg total</th><th>% despachado</th></tr></thead>
           <tbody id="tablaPendientesCliente"></tbody>
         </table>
       </div>
@@ -1503,24 +1503,44 @@ function renderAll() {
     </tr>`;
   }).join('');
 
-  // Pendiente de despacho por cliente: mismo DATA.prodfinal de la tabla de
-  // arriba, agrupado por cliente en vez de por línea — para ver de un
-  // vistazo cuánto le queda retirar a cada uno (pedido 09/11/2026). Un
-  // cliente aparece acá solo si tiene Kg en líneas que todavía NO están en
-  // estado "1- Despachado"; si ya retiró todo, no sale en la lista.
+  // Pendiente de despacho por cliente: agrupa las lineas de Prod. Final por
+  // cliente para ver de un vistazo cuanto le queda retirar a cada uno. Los kg
+  // despachados y pendientes salen de las columnas "Despachado" y "Pendiente
+  // de despacho" de la propia hoja, que vienen en unidades del envase (bolsas
+  // o big bags) y se pasan a kg con el factor kg/cantidad de cada linea -- el
+  // mismo criterio que usa la solapa "Pedidos con fecha de entrega". Asi un
+  // pedido a medio retirar deja de contarse entero como pendiente
+  // (pedido 19/12/2026).
+  function kgDespPendLinea(p) {
+    if (p.estado === '5- Eliminada') return null;            // linea anulada: no es venta
+    if (p.estado === '1- Despachado') return { desp: p.kg, pend: 0 };
+    const cant = Number(p.cantidad) || 0;
+    const ku = cant > 0 ? p.kg / cant : 0;
+    const desp = (Number(p.despachado) || 0) * ku;
+    const pend = (Number(p.pend_despacho) || 0) * ku;
+    // Lineas sin pedido asignado no tienen cargadas esas columnas: se cae al
+    // criterio por estado (todo pendiente).
+    if (desp <= 0 && pend <= 0) return { desp: 0, pend: p.kg };
+    return { desp: desp, pend: pend };
+  }
+
   const porClientePendiente = new Map();
   const detallePorCliente = new Map();
   for (const p of DATA.prodfinal) {
+    const dp = kgDespPendLinea(p);
+    if (!dp) continue;
     if (!porClientePendiente.has(p.cliente)) {
-      porClientePendiente.set(p.cliente, { cliente: p.cliente, variedadesPendientes: new Set(), lineasPendientes: 0, kgPendiente: 0, kgTotal: 0 });
+      porClientePendiente.set(p.cliente, { cliente: p.cliente, variedadesPendientes: new Set(), lineasPendientes: 0, kgDespachado: 0, kgPendiente: 0, kgTotal: 0 });
     }
     const c = porClientePendiente.get(p.cliente);
     c.kgTotal += p.kg;
-    if (p.estado !== '1- Despachado') {
-      c.kgPendiente += p.kg;
+    c.kgDespachado += dp.desp;
+    c.kgPendiente += dp.pend;
+    if (dp.pend > 0) {
       c.lineasPendientes += 1;
       c.variedadesPendientes.add(p.variedad);
     }
+
     if (!detallePorCliente.has(p.cliente)) detallePorCliente.set(p.cliente, new Map());
     const porPedido = detallePorCliente.get(p.cliente);
     const pedidoNum = p.venta || p.vta_id || '—';
@@ -1530,48 +1550,49 @@ function renderAll() {
     }
     const dpv = porPedido.get(keyPV);
     dpv.kgTotal += p.kg;
-    if (p.estado === '1- Despachado') dpv.kgDespachado += p.kg; else dpv.kgPendiente += p.kg;
+    dpv.kgDespachado += dp.desp;
+    dpv.kgPendiente += dp.pend;
   }
   const pendientesCliente = Array.from(porClientePendiente.values())
-    .filter(c => c.kgPendiente > 0)
+    .filter(c => c.kgPendiente > 0.5)
     .sort((a, b) => b.kgPendiente - a.kgPendiente);
-  document.getElementById('captionPendientesCliente').textContent = pendientesCliente.length + ' clientes con pendiente de retiro';
+  document.getElementById('captionPendientesCliente').textContent = pendientesCliente.length + ' clientes con pendiente de retiro — los parciales descuentan lo ya despachado';
   document.getElementById('tablaPendientesCliente').innerHTML = pendientesCliente.map((c, idxCliente) => {
-  const pct = c.kgTotal ? (c.kgPendiente / c.kgTotal) * 100 : 0;
-  const detalleMapa = detallePorCliente.get(c.cliente) || new Map();
-  const detalleFilas = Array.from(detalleMapa.values())
-    .sort((a, b) => String(a.pedido).localeCompare(String(b.pedido)))
-    .map(d => {
-      let estadoHtml;
-      if (d.kgPendiente === 0) estadoHtml = '<span class="status-badge ok">Retirado</span>';
-      else if (d.kgDespachado === 0) estadoHtml = '<span class="status-badge warn">Sin retirar</span>';
-      else estadoHtml = '<span class="status-badge info">Parcial</span>';
-      return `<tr><td>${d.pedido}</td><td>${d.variedad}</td><td class="num">${fmt(d.kgDespachado)}</td><td class="num">${fmt(d.kgPendiente)}</td><td class="num">${fmt(d.kgTotal)}</td><td>${estadoHtml}</td></tr>`;
-    }).join('');
-  return `<tr class="fila-cliente-pendiente" data-idx-cliente="${idxCliente}">
-  <td><button type="button" class="btn-expand-cliente" aria-label="Ver detalle por pedido y variedad">▸</button>${c.cliente}</td><td class="num">${c.variedadesPendientes.size}</td><td class="num">${c.lineasPendientes}</td>
-  <td class="num">${fmt(c.kgPendiente)}</td><td class="num">${fmt(c.kgTotal)}</td><td class="num">${fmt1(pct)}%</td>
-  </tr>
-  <tr class="fila-detalle-pendiente oculto" data-idx-cliente="${idxCliente}">
-  <td colspan="6"><table class="mini-table"><thead><tr><th>Pedido</th><th>Variedad</th><th>Kg despachado</th><th>Kg pendiente</th><th>Kg total</th><th>Estado</th></tr></thead><tbody>${detalleFilas}</tbody></table></td>
-  </tr>`;
-}).join('') || '<tr><td colspan="6" style="text-align:center;color:var(--text-muted);">No hay pendientes de despacho — todo retirado</td></tr>';
-const tablaPendCliente = document.getElementById('tablaPendientesCliente').closest('table');
-if (tablaPendCliente && !tablaPendCliente._toggleDetalleListo) {
-  tablaPendCliente.addEventListener('click', (e) => {
-    const btn = e.target.closest('.btn-expand-cliente');
-    if (!btn) return;
-    const fila = btn.closest('tr.fila-cliente-pendiente');
-    if (!fila) return;
-    const idxC = fila.getAttribute('data-idx-cliente');
-    const detalleFila = tablaPendCliente.querySelector('tr.fila-detalle-pendiente[data-idx-cliente="' + idxC + '"]');
-    if (!detalleFila) return;
-    const abrir = detalleFila.classList.contains('oculto');
-    detalleFila.classList.toggle('oculto', !abrir);
-    fila.classList.toggle('abierta', abrir);
-  });
-  tablaPendCliente._toggleDetalleListo = true;
-}
+    const pctDesp = c.kgTotal ? (c.kgDespachado / c.kgTotal) * 100 : 0;
+    const detalleMapa = detallePorCliente.get(c.cliente) || new Map();
+    const detalleFilas = Array.from(detalleMapa.values())
+      .sort((a, b) => String(a.pedido).localeCompare(String(b.pedido)))
+      .map(d => {
+        let estadoHtml;
+        if (d.kgPendiente <= 0.5) estadoHtml = '<span class="status-badge ok">Retirado</span>';
+        else if (d.kgDespachado <= 0.5) estadoHtml = '<span class="status-badge warn">Sin retirar</span>';
+        else estadoHtml = '<span class="status-badge info">Parcial</span>';
+        return `<tr><td>${d.pedido}</td><td>${d.variedad}</td><td class="num">${fmt(d.kgDespachado)}</td><td class="num">${fmt(d.kgPendiente)}</td><td class="num">${fmt(d.kgTotal)}</td><td>${estadoHtml}</td></tr>`;
+      }).join('');
+    return `<tr class="fila-cliente-pendiente" data-idx-cliente="${idxCliente}">
+    <td><button type="button" class="btn-expand-cliente" aria-label="Ver detalle por pedido y variedad">▸</button>${c.cliente}</td><td class="num">${c.variedadesPendientes.size}</td><td class="num">${c.lineasPendientes}</td>
+    <td class="num">${fmt(c.kgDespachado)}</td><td class="num">${fmt(c.kgPendiente)}</td><td class="num">${fmt(c.kgTotal)}</td><td class="num">${fmt1(pctDesp)}%</td>
+    </tr>
+    <tr class="fila-detalle-pendiente oculto" data-idx-cliente="${idxCliente}">
+    <td colspan="7"><table class="mini-table"><thead><tr><th>Pedido</th><th>Variedad</th><th>Kg despachado</th><th>Kg pendiente</th><th>Kg total</th><th>Estado</th></tr></thead><tbody>${detalleFilas}</tbody></table></td>
+    </tr>`;
+  }).join('') || '<tr><td colspan="7" style="text-align:center;color:var(--text-muted);">No hay pendientes de despacho — todo retirado</td></tr>';
+  const tablaPendCliente = document.getElementById('tablaPendientesCliente').closest('table');
+  if (tablaPendCliente && !tablaPendCliente._toggleDetalleListo) {
+    tablaPendCliente.addEventListener('click', (e) => {
+      const btn = e.target.closest('.btn-expand-cliente');
+      if (!btn) return;
+      const fila = btn.closest('tr.fila-cliente-pendiente');
+      if (!fila) return;
+      const idxC = fila.getAttribute('data-idx-cliente');
+      const detalleFila = tablaPendCliente.querySelector('tr.fila-detalle-pendiente[data-idx-cliente="' + idxC + '"]');
+      if (!detalleFila) return;
+      const abrir = detalleFila.classList.contains('oculto');
+      detalleFila.classList.toggle('oculto', !abrir);
+      fila.classList.toggle('abierta', abrir);
+    });
+    tablaPendCliente._toggleDetalleListo = true;
+  }
 
   // ================= LOGISTICA =================
   const despachados = DATA.despachos.filter(d => d.estado === 'Despachado');
