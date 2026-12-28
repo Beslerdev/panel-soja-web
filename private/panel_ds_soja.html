@@ -1600,11 +1600,14 @@ function renderAll() {
   const aGranel = despachados.filter(esAGranel);
   const kgEmbolsado = despachados.filter(d => !esAGranel(d)).reduce((s,d)=>s+d.kg,0);
   const bolsasDespachadas = kgEmbolsado / KG_POR_BOLSA;
-  // % de lo vendido (hoja Oferta, "Venta total" en bolsas) que ya salió de
-  // planta: bolsas despachadas (sin contar a granel, igual que la tarjeta
-  // "Bolsas despachadas") sobre DATA.kpi_oferta.total_venta.
-  const pctDespachadoVenta = DATA.kpi_oferta.total_venta
-    ? (bolsasDespachadas / DATA.kpi_oferta.total_venta) * 100 : 0;
+  // % de lo vendido que ya salio de planta: kg despachados (hoja Despacho,
+  // estado "Despachado") sobre los kg vendidos de la hoja de pedidos, el
+  // mismo total que muestra la solapa Comercial. Antes se comparaba contra
+  // el "Venta total" de la hoja Oferta, que lleva su propia cuenta en bolsas
+  // y va mas atrasada: daba 100% aunque quedaran pedidos sin retirar
+  // (pedido 28/12/2026).
+  const kgVendidoTotal = (DATA.kpi_ventas && DATA.kpi_ventas.total_kg) || 0;
+  const pctDespachadoVenta = kgVendidoTotal ? (kgDespachado / kgVendidoTotal) * 100 : 0;
   // Camiones realmente despachados: 1 camión = la cantidad de filas del
   // mismo día de carga que comparten el mismo número en la columna
   // "Camión" (hoja Despacho, agregada el 08/10). Una línea sin número de
